@@ -24,6 +24,9 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// aggregationName is the aggregation the plugin reads the bucket counts from.
+const aggregationName = "logs_per_5min"
+
 // Here is a real implementation of MetricsPlugin
 type RpcPlugin struct {
 	LogCtx log.Entry
@@ -118,7 +121,8 @@ func (g *RpcPlugin) processResponse(metric v1alpha1.Metric, response []interface
 	valueStr := "["
 	for _, b := range response {
 		if b != nil {
-			val, ok := b.(map[string]interface{})["doc_count"].(float64)
+			bucket, _ := b.(map[string]interface{})
+			val, ok := bucket["doc_count"].(float64)
 			if !ok {
 				return "", v1alpha1.AnalysisPhaseError, errors.New("doc_count is not of type float64")
 			}
@@ -211,27 +215,33 @@ func newQuery(ctx context.Context, client *opensearch.Client, index string, quer
 		var e map[string]interface{}
 		if err := json.NewDecoder(res.Body).Decode(&e); err != nil {
 			return nil, errors.New(fmt.Sprintf("error parsing the response body: %s", err))
-		} else {
-			return nil, errors.New(fmt.Sprintf("[%s] %s: %s",
-				res.Status(),
-				e["error"].(map[string]interface{})["type"],
-				e["error"].(map[string]interface{})["reason"],
-			))
 		}
+		if cause, ok := e["error"].(map[string]interface{}); ok {
+			return nil, fmt.Errorf("[%s] %s: %s", res.Status(), cause["type"], cause["reason"])
+		}
+		return nil, fmt.Errorf("[%s] %v", res.Status(), e["error"])
 	}
 
 	if err := json.NewDecoder(res.Body).Decode(&r); err != nil {
 		return nil, errors.New(fmt.Sprintf("error parsing the response body: %s", err))
 	}
 
-	log.Debugf(
-		"[%s] %d hits; took: %dms",
-		res.Status(),
-		int(r["hits"].(map[string]interface{})["total"].(map[string]interface{})["value"].(float64)),
-		int(r["took"].(float64)),
-	)
+	if hits, ok := r["hits"].(map[string]interface{}); ok {
+		if total, ok := hits["total"].(map[string]interface{}); ok {
+			log.Debugf("[%s] %v hits; took: %vms", res.Status(), total["value"], r["took"])
+		}
+	}
 
-	return r["aggregations"].(map[string]interface{})["logs_per_5min"].(map[string]interface{})["buckets"].([]interface{}), nil
+	aggregations, _ := r["aggregations"].(map[string]interface{})
+	aggregation, ok := aggregations[aggregationName].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("response has no aggregation named %q", aggregationName)
+	}
+	buckets, ok := aggregation["buckets"].([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("aggregation %q has no buckets", aggregationName)
+	}
+	return buckets, nil
 }
 
 func isUrl(str string) bool {

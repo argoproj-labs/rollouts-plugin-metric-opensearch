@@ -7,6 +7,8 @@ The `rollouts-plugin-metric-opensearch` is an OpenSearch plugin designed for use
 
 > [!IMPORTANT]
 > The OpenSearch Metric Plugin relies on aggregation query results to function correctly. Aggregation queries in OpenSearch allow for the computation of metrics, such as averages, sums, and counts, over a set of documents. This plugin specifically requires the presence of an aggregation block in the query results to operate. If the query results do not contain an aggregation block, the plugin will be unable to process the data and will not function as intended. Therefore, it is essential to ensure that all queries used with this plugin include the necessary aggregation blocks to enable accurate metric analysis and monitoring.
+>
+> The aggregation must be named `logs_per_5min` and return buckets (for example a `date_histogram`). The metric result is the list of the buckets' `doc_count` values. If the response has no `logs_per_5min` aggregation, the measurement fails with `response has no aggregation named "logs_per_5min"`.
 
 ## Features
 
