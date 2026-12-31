@@ -62,8 +62,7 @@ kind: ConfigMap
 metadata:
   name: argo-rollouts-config
 data:
-  plugins: |-
-    metrics:
+  metricProviderPlugins: |-
     - name: "argoproj-labs/opensearch-metric-plugin" # name of the plugin uses the name to find this configuration, it must match the name required by the plugin
       location: "file://./my-custom-plugin" # supports http(s):// urls and file://
 ```
@@ -71,7 +70,7 @@ data:
 ### Using a HTTP(S) server to host the plugin executable
 
 Argo Rollouts supports downloading the plugin executable from a HTTP(S) server. To use this method, you will need to
-configure the controller via the `argo-rollouts-config` configmaps `pluginLocation` to an http(s) url. Example:
+set the plugin's `location` in the `metricProviderPlugins` key of the `argo-rollouts-config` configmap to an http(s) url. Example:
 
 ```yaml
 apiVersion: v1
@@ -79,19 +78,22 @@ kind: ConfigMap
 metadata:
   name: argo-rollouts-config
 data:
-  plugins: |-
-    metrics:
+  metricProviderPlugins: |-
     - name: "argoproj-labs/opensearch-metric-plugin" # name of the plugin uses the name to find this configuration, it must match the name required by the plugin
       location: "https://github.com/argoproj-labs/rollouts-plugin-metric-opensearch/releases/download/v0.0.1/rollouts-plugin-metric-opensearch-linux-amd64" # supports http(s):// urls and file://
-      sha256: "08f588b1c799a37bbe8d0fc74cc1b1492dd70b2c" #optional sha256 checksum of the plugin executable
+      sha256: "fca8e1cca6b0a21d7021088d8672852df3f3d15b945b0ba47a67923ecfcd506c" #optional sha256 checksum of the plugin executable
 ```
+
+For arm64 nodes, use `rollouts-plugin-metric-opensearch-linux-arm64` with sha256 `29bd12e29718c17363b4a5ba3d60d56ba2b496edaa88bb114cca8323a229f8e6`. If the checksum does not match, the controller exits with `does not match expected hash`.
 
 ### Sample Analysis Template
 
 The `successCondition` checks that the error count in the last 5 minutes should be lower than or equal to the error count in the previous 5 minutes.
 
+The plugin reads only the `doc_count` of each `logs_per_5min` bucket, so the query filters on `"Level": "Error"` and the buckets count error logs. A sub-aggregation such as a `filter` inside the buckets is ignored. The `date_range` aggregation always returns both buckets, so `result` is `[previous 5 minutes, last 5 minutes]`, and `[0,0]` when there are no errors. A `date_histogram` returns no buckets when no document matches, and then `result[len(result)-2]` fails the measurement with an error. Its buckets are also aligned to the clock, so the last one often covers only part of the window.
+
 > [!TIP]
-> Note: The fields `successCondition`, `"gte": "now-10m/m"`, `"fixed_interval": "5m"`, and `"Level": "Error"` can be configured by your check actions. For example, if you want to check the **"Warning"** log count over the last 15 minutes, you can adjust these fields accordingly: set `"gte": "now-30m/m"`, `"fixed_interval": "15m"`, and `"Level": "Warning"`.
+> Note: The fields `successCondition`, `"gte": "now-10m/m"`, the `ranges`, and `"Level": "Error"` can be configured by your check actions. For example, if you want to compare the **"Warning"** log count of the last 15 minutes with the 15 minutes before, you can adjust these fields accordingly: set `"gte": "now-30m/m"`, the ranges to `now-30m/m`-`now-15m/m` and `now-15m/m`-`now/m`, and `"Level": "Warning"`.
 
 An example for this sample plugin below.
 
@@ -121,27 +123,21 @@ spec:
               {
                 "size": 0,
                 "query": {
-                  "range": {
-                    "@timestamp": {
-                      "gte": "now-10m/m",
-                      "lt": "now/m"
-                    }
+                  "bool": {
+                    "filter": [
+                      { "term": { "Level": "Error" } },
+                      { "range": { "@timestamp": { "gte": "now-10m/m", "lt": "now/m" } } }
+                    ]
                   }
                 },
                 "aggs": {
                   "logs_per_5min": {
-                    "date_histogram": {
+                    "date_range": {
                       "field": "@timestamp",
-                      "fixed_interval": "5m"
-                    },
-                    "aggs": {
-                      "error_logs": {
-                        "filter": {
-                          "term": {
-                            "Level": "Error"
-                          }
-                        }
-                      }
+                      "ranges": [
+                        { "from": "now-10m/m", "to": "now-5m/m" },
+                        { "from": "now-5m/m", "to": "now/m" }
+                      ]
                     }
                   }
                 }
@@ -150,11 +146,11 @@ spec:
 
 ### Sample Analysis Result
 
-Opensearch query should response like below:
+Opensearch query should response like below. The measurement value is `[6,3]`, so the check passes:
 
 ```
 {
-  "took": 2057,
+  "took": 22,
   "timed_out": false,
   "_shards": {
     "total": 1,
@@ -164,8 +160,8 @@ Opensearch query should response like below:
   },
   "hits": {
     "total": {
-      "value": 10000,
-      "relation": "gte"
+      "value": 9,
+      "relation": "eq"
     },
     "max_score": null,
     "hits": []
@@ -174,20 +170,20 @@ Opensearch query should response like below:
     "logs_per_5min": {
       "buckets": [
         {
-          "key_as_string": "2024-10-25T14:00:00.000Z",
-          "key": 1729864800000,
-          "doc_count": 523779,
-          "error_logs": {
-            "doc_count": 0
-          }
+          "key": "2024-10-25T14:00:00.000Z-2024-10-25T14:05:00.000Z",
+          "from": 1.7298648E12,
+          "from_as_string": "2024-10-25T14:00:00.000Z",
+          "to": 1.7298651E12,
+          "to_as_string": "2024-10-25T14:05:00.000Z",
+          "doc_count": 6
         },
         {
-          "key_as_string": "2024-10-25T14:05:00.000Z",
-          "key": 1729865100000,
-          "doc_count": 343716,
-          "error_logs": {
-            "doc_count": 0
-          }
+          "key": "2024-10-25T14:05:00.000Z-2024-10-25T14:10:00.000Z",
+          "from": 1.7298651E12,
+          "from_as_string": "2024-10-25T14:05:00.000Z",
+          "to": 1.7298654E12,
+          "to_as_string": "2024-10-25T14:10:00.000Z",
+          "doc_count": 3
         }
       ]
     }
